@@ -18,6 +18,8 @@
 
 #include <boost/algorithm/string.hpp>
 
+#include <cmath>
+
 #define MAX_NUM 9999.99
 #define MAX_SIZE std::string_view{"9999.99"}
 
@@ -97,6 +99,105 @@ void delete_negative_sign(Vec3d& value) {
     for (size_t i = 0; i < value.size(); i++) {
         if (abs(value[i]) < 0.001)
             value[i] = 0.f;
+    }
+}
+
+// ORCA: alignment tools for the Move gizmo (BambuLab Studio style)
+static void render_align_button_icon(ImDrawList* draw_list, const ImVec2& cell_min, const ImVec2& cell_max, int mode, ImU32 color)
+{
+    const float w       = cell_max.x - cell_min.x;
+    const float h       = cell_max.y - cell_min.y;
+    const float pad     = std::min(w, h) * 0.16f;
+    const float cx      = (cell_min.x + cell_max.x) * 0.5f;
+    const float cy      = (cell_min.y + cell_max.y) * 0.5f;
+    const float iw      = w - 2.0f * pad;
+    const float ih      = h - 2.0f * pad;
+    const float bar_gap = ih * 0.10f;
+    const float bar_sz  = (ih - 2.0f * bar_gap) / 3.0f;
+    static const float bar_frac[3] = {0.92f, 0.62f, 0.36f};
+
+    auto draw_bar_h = [&](float x0, float y0, float bw) {
+        draw_list->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + bw, y0 + bar_sz), color);
+    };
+    auto draw_guide_v = [&](float gx) {
+        draw_list->AddLine(ImVec2(gx, cell_min.y + pad), ImVec2(gx, cell_max.y - pad), color, 1.5f);
+    };
+    auto draw_guide_h = [&](float gy) {
+        draw_list->AddLine(ImVec2(cell_min.x + pad, gy), ImVec2(cell_max.x - pad, gy), color, 1.5f);
+    };
+    // align: -1 -> bars begin on the guide, 0 -> bars centered on the guide, +1 -> bars end on the guide
+    auto draw_bars_x = [&](float gx, int align) {
+        float y = cell_min.y + pad;
+        for (int i = 0; i < 3; ++i) {
+            const float bw = iw * bar_frac[i];
+            const float bx0 = align < 0 ? gx : (align > 0 ? gx - bw : gx - bw * 0.5f);
+            draw_bar_h(bx0, y, bw);
+            y += bar_sz + bar_gap;
+        }
+    };
+    auto draw_bars_y = [&](float gy, int align) {
+        const float vsz = bar_sz;
+        float       x   = cell_min.x + pad;
+        const float step = (iw - vsz) * 0.5f;
+        for (int i = 0; i < 3; ++i) {
+            const float bh = ih * bar_frac[i];
+            const float by0 = align > 0 ? gy - bh : (align < 0 ? gy : gy - bh * 0.5f);
+            draw_list->AddRectFilled(ImVec2(x, by0), ImVec2(x + vsz, by0 + bh), color);
+            x += step;
+        }
+    };
+
+    switch (mode) {
+    case (int) Selection::AlignMode::Left:
+        draw_guide_v(cell_min.x + pad);
+        draw_bars_x(cell_min.x + pad, -1);
+        break;
+    case (int) Selection::AlignMode::CenterX:
+        draw_guide_v(cx);
+        draw_bars_x(cx, 0);
+        break;
+    case (int) Selection::AlignMode::Right:
+        draw_guide_v(cell_max.x - pad);
+        draw_bars_x(cell_max.x - pad, 1);
+        break;
+    case (int) Selection::AlignMode::Bottom:
+        // line at the bottom of the icon, bars standing on it
+        draw_guide_h(cell_max.y - pad);
+        draw_bars_y(cell_max.y - pad, 1);
+        break;
+    case (int) Selection::AlignMode::CenterY:
+        draw_guide_h(cy);
+        draw_bars_y(cy, 0);
+        break;
+    case (int) Selection::AlignMode::Top:
+        // line at the top of the icon, bars hanging from it
+        draw_guide_h(cell_min.y + pad);
+        draw_bars_y(cell_min.y + pad, -1);
+        break;
+    case (int) Selection::AlignMode::DistributeX: {
+        const float vsz     = iw * 0.24f;
+        float       x       = cell_min.x + pad;
+        const float step    = (iw - vsz) * 0.5f;
+        for (int i = 0; i < 3; ++i) {
+            const float bh = ih * bar_frac[i];
+            draw_list->AddRectFilled(ImVec2(x, cy - bh * 0.5f), ImVec2(x + vsz, cy + bh * 0.5f), color);
+            x += step;
+        }
+        break;
+    }
+    case (int) Selection::AlignMode::DistributeY: {
+        const float hsz     = ih * 0.24f;
+        float       y       = cell_min.y + pad;
+        const float step    = (ih - hsz) * 0.5f;
+        for (int i = 0; i < 3; ++i) {
+            const float bw = iw * bar_frac[i];
+            draw_list->AddRectFilled(ImVec2(cx - bw * 0.5f, y), ImVec2(cx + bw * 0.5f, y + hsz), color);
+            y += step;
+        }
+        break;
+    }
+    default:
+        break;
     }
 }
 
@@ -928,6 +1029,9 @@ void GizmoObjectManipulation::do_render_move_window(ImGuiWrapper *imgui_wrapper,
         }
     }
     if (!focued_on_text) m_glcanvas.handle_sidebar_focus_event("", false);
+
+    render_align_section(imgui_wrapper);
+
     float get_cur_y      = ImGui::GetContentRegionMax().y + ImGui::GetFrameHeight() + y;
     float tip_caption_max    = 0.f;
     float total_text_max = 0.f;
@@ -941,6 +1045,65 @@ void GizmoObjectManipulation::do_render_move_window(ImGuiWrapper *imgui_wrapper,
     imgui_wrapper->end();
     ImGui::PopStyleVar(1);
     ImGuiWrapper::pop_toolbar_style();
+}
+
+void GizmoObjectManipulation::do_align(Selection::AlignMode mode)
+{
+    Selection& selection = m_glcanvas.get_selection();
+    if (selection.is_empty() || selection.is_wipe_tower())
+        return;
+
+    // BambuLab Studio behaviour: the highlighted objects are aligned with each other.
+    // The reference extremes/center lines are taken from the bounding box enclosing all
+    // selected object instances, so the objects are aligned among themselves rather than
+    // against the build plate.
+    selection.align_instances(mode);
+    m_glcanvas.do_move(L("Move Object"));
+    UpdateAndShow(true);
+}
+
+void GizmoObjectManipulation::render_align_section(ImGuiWrapper* imgui_wrapper)
+{
+    Selection& selection = m_glcanvas.get_selection();
+    if (selection.is_empty() || selection.is_wipe_tower())
+        return;
+
+    const float space_size = imgui_wrapper->get_style_scaling() * 8;
+    const float unit_size  = imgui_wrapper->calc_text_size(MAX_SIZE).x + space_size;
+
+    ImGui::Separator();
+    ImGui::AlignTextToFramePadding();
+    imgui_wrapper->text_colored(ImGuiWrapper::COL_ACTIVE, _u8L("Alignment"));
+
+    // BambuLab Studio style: 8 tools operating on the highlighted objects collectively.
+    // Row A: X axis operations, Row B: Y axis operations.
+    const Selection::AlignMode row_a[4] = {Selection::AlignMode::Left, Selection::AlignMode::CenterX, Selection::AlignMode::Right, Selection::AlignMode::DistributeX};
+    const Selection::AlignMode row_b[4] = {Selection::AlignMode::Bottom, Selection::AlignMode::CenterY, Selection::AlignMode::Top, Selection::AlignMode::DistributeY};
+    const std::string          row_a_tt[4] = {_u8L("Align left edges"), _u8L("Center horizontally"), _u8L("Align right edges"), _u8L("Distribute horizontally")};
+    const std::string          row_b_tt[4] = {_u8L("Align front edges"), _u8L("Center vertically"), _u8L("Align back edges"), _u8L("Distribute vertically")};
+
+    const float        btn_size   = unit_size;
+    const ImU32        icon_color = ImGui::GetColorU32(ImGuiCol_Text);
+    ImDrawList*        draw_list  = ImGui::GetWindowDrawList();
+
+    for (int row = 0; row < 2; ++row) {
+        for (int col = 0; col < 4; ++col) {
+            if (col > 0)
+                ImGui::SameLine(0.0f, space_size);
+            const Selection::AlignMode mode = row == 0 ? row_a[col] : row_b[col];
+            const std::string&         tip  = row == 0 ? row_a_tt[col] : row_b_tt[col];
+            ImGui::PushID(8000 + row * 4 + col);
+            const bool pressed = ImGui::Button("", ImVec2(btn_size, btn_size));
+            const ImVec2 btn_min = ImGui::GetItemRectMin();
+            const ImVec2 btn_max = ImGui::GetItemRectMax();
+            if (ImGui::IsItemHovered())
+                imgui_wrapper->tooltip(tip.c_str(), 300.f);
+            render_align_button_icon(draw_list, btn_min, btn_max, (int) mode, icon_color);
+            if (pressed)
+                do_align(mode);
+            ImGui::PopID();
+        }
+    }
 }
 
 void GizmoObjectManipulation::do_render_rotate_window(ImGuiWrapper *imgui_wrapper, std::string window_name, float x, float y, float bottom_limit)

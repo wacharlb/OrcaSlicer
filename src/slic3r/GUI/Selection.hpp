@@ -236,6 +236,17 @@ public:
     void center();
     void drop();
     void center_plate(const int plate_idx);
+    // ORCA: BambuLab Studio style alignment (XY plane only). Each selected instance is moved
+    // individually so its own bounding-box sides or center line line up with the extremes/center
+    // of the collective bounding box of the selection, so the highlighted objects are aligned
+    // to each other. DistributeX/Y spread the middle objects' centers evenly between the two
+    // outermost ones (the outermost objects stay in place).
+    enum class AlignMode : unsigned char {
+        Left, CenterX, Right,
+        Bottom, CenterY, Top,
+        DistributeX, DistributeY
+    };
+    void align_instances(AlignMode mode);
     void set_printable(bool printable);
 
     void add_all();

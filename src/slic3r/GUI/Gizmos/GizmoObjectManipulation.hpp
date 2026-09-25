@@ -2,12 +2,15 @@
 #define slic3r_GizmoObjectManipulation_hpp_
 
 #include <memory>
+#include <vector>
+#include <string>
 
 #include "libslic3r/Point.hpp"
 #include "libslic3r/Geometry.hpp"
 #include <float.h>
 
 #include "slic3r/GUI/GUI_Geometry.hpp"
+#include "slic3r/GUI/Selection.hpp"
 
 //#include "slic3r/GUI/GLCanvas3D.hpp"
 
@@ -138,6 +141,9 @@ public:
     void do_render_move_window(ImGuiWrapper *imgui_wrapper, std::string window_name, float x, float y, float bottom_limit);
     void do_render_rotate_window(ImGuiWrapper *imgui_wrapper, std::string window_name, float x, float y, float bottom_limit);
     void do_render_scale_input_window(ImGuiWrapper* imgui_wrapper, std::string window_name, float x, float y, float bottom_limit);
+    // ORCA: alignment tools for the Move gizmo (BambuLab Studio style)
+    void render_align_section(ImGuiWrapper *imgui_wrapper);
+    void do_align(Selection::AlignMode mode);
     float max_unit_size(int number, Vec3d &vec1, Vec3d &vec2,std::string str);
     bool reset_button(ImGuiWrapper *imgui_wrapper, float caption_max, float unit_size, float space_size, float end_text_size);
     bool reset_zero_button(ImGuiWrapper *imgui_wrapper, float caption_max, float unit_size, float space_size, float end_text_size);

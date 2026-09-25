@@ -21,6 +21,8 @@
 #include <GL/glew.h>
 
 #include <boost/algorithm/string/predicate.hpp>
+
+#include <algorithm>
 #include <boost/log/trivial.hpp>
 
 #include <CGAL/Simple_cartesian.h>
@@ -541,6 +543,109 @@ void Selection::center_plate(const int plate_idx) {
     this->move_to_center(distance);
     wxGetApp().plater()->get_view3D_canvas3D()->do_move(L("Move Object"));
     return;
+}
+
+void Selection::align_instances(AlignMode mode)
+{
+    if (!m_valid)
+        return;
+
+    struct Item
+    {
+        int             object_idx;
+        int             instance_idx;
+        BoundingBoxf3   bbox;
+        double          coord;
+    };
+    std::vector<Item> items;
+    for (const auto& [object_idx, instance_idxs] : m_cache.content) {
+        const ModelObject* object = m_model->objects[object_idx];
+        if (object == nullptr)
+            continue;
+        for (const int instance_idx : instance_idxs) {
+            if (instance_idx < 0 || instance_idx >= (int) object->instances.size())
+                continue;
+            items.push_back({object_idx,
+                             instance_idx,
+                             object->instance_bounding_box((size_t) instance_idx),
+                             0.0});
+        }
+    }
+    // Aligning a single instance against itself would be a no-op.
+    if (items.size() < 2)
+        return;
+
+    BoundingBoxf3 union_box;
+    for (const Item& item : items)
+        union_box.merge(item.bbox);
+
+    auto move_item = [this](const Item& item, const Vec3d& displacement) {
+        if (displacement.norm() > 1e-6)
+            this->translate((unsigned int) item.object_idx, (unsigned int) item.instance_idx, displacement);
+    };
+
+    switch (mode) {
+    case AlignMode::Left: {
+        const double ref = union_box.min.x();
+        for (const Item& item : items)
+            move_item(item, Vec3d(ref - item.bbox.min.x(), 0.0, 0.0));
+        break;
+    }
+    case AlignMode::CenterX: {
+        const double ref = union_box.center().x();
+        for (const Item& item : items)
+            move_item(item, Vec3d(ref - item.bbox.center().x(), 0.0, 0.0));
+        break;
+    }
+    case AlignMode::Right: {
+        const double ref = union_box.max.x();
+        for (const Item& item : items)
+            move_item(item, Vec3d(ref - item.bbox.max.x(), 0.0, 0.0));
+        break;
+    }
+    case AlignMode::Bottom: {
+        const double ref = union_box.min.y();
+        for (const Item& item : items)
+            move_item(item, Vec3d(0.0, ref - item.bbox.min.y(), 0.0));
+        break;
+    }
+    case AlignMode::CenterY: {
+        const double ref = union_box.center().y();
+        for (const Item& item : items)
+            move_item(item, Vec3d(0.0, ref - item.bbox.center().y(), 0.0));
+        break;
+    }
+    case AlignMode::Top: {
+        const double ref = union_box.max.y();
+        for (const Item& item : items)
+            move_item(item, Vec3d(0.0, ref - item.bbox.max.y(), 0.0));
+        break;
+    }
+    case AlignMode::DistributeX:
+    case AlignMode::DistributeY: {
+        // At least three objects are needed to distribute the middle ones.
+        if (items.size() < 3)
+            return;
+        const bool horizontal = mode == AlignMode::DistributeX;
+        for (Item& item : items)
+            item.coord = horizontal ? item.bbox.center().x() : item.bbox.center().y();
+        std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.coord < b.coord; });
+
+        const double min_coord = items.front().coord;
+        const double max_coord = items.back().coord;
+        const double interval  = (max_coord - min_coord) / (items.size() - 1);
+        for (size_t i = 1; i + 1 < items.size(); ++i) {
+            const double target = min_coord + interval * (double) i;
+            Vec3d        displacement = Vec3d::Zero();
+            if (horizontal)
+                displacement.x() = target - items[i].coord;
+            else
+                displacement.y() = target - items[i].coord;
+            move_item(items[i], displacement);
+        }
+        break;
+    }
+    }
 }
 
 //BBS
