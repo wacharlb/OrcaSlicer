@@ -1692,6 +1692,67 @@ static wxString pad_combo_value_for_config(const DynamicPrintConfig &config)
     return config.opt_bool("pad_enable") ? (config.opt_bool("pad_around_object") ? _("Around object") : _("Below object")) : _("None");
 }
 
+//---------------------------------------------------------------------------
+// Build the parameter recommendation dialog message body.
+// Returns the complete wxString ready for MessageDialog display.
+//---------------------------------------------------------------------------
+namespace {
+wxString build_support_recommendation_message(
+    bool                is_support_material,
+    const std::string  &interface_filament_type,
+    const DynamicPrintConfig &filtered_conf,
+    const DynamicPrintConfig &current_config)
+{
+    wxString msg_text;
+
+    if (is_support_material) {
+        msg_text = _L(
+            "When using support material for the support interface, "
+            "we recommend the following settings:\n"
+            "0 top Z distance, 0 interface spacing, interlaced "
+            "rectilinear pattern and disable independent support "
+            "layer height");
+    } else {
+        wxString model_type =
+            (interface_filament_type == "PLA") ? "PETG" : "PLA";
+        msg_text = wxString::Format(
+            _L("Detected %s as support interface material for %s "
+               "models. PLA and PETG do not bond together — we "
+               "recommend adjusting the following parameters:"),
+            from_u8(interface_filament_type), model_type);
+        msg_text += "\n\n";
+        for (const t_config_option_key &key : filtered_conf.keys()) {
+            const ConfigOption *opt = filtered_conf.option(key);
+            if (opt == nullptr) continue;
+            if (key == "support_top_z_distance")
+                msg_text += wxString::Format(
+                    _L("  \342\200\242 Top Z distance: %.2f \342\206\222 0 mm\n"),
+                    current_config.opt_float("support_top_z_distance"));
+            else if (key == "support_base_pattern")
+                msg_text += _L("  \342\200\242 Base pattern \342\206\222 Default\n");
+            else if (key == "support_interface_top_layers")
+                msg_text += wxString::Format(
+                    _L("  \342\200\242 Top interface layers: %d \342\206\222 3\n"),
+                    current_config.opt_int("support_interface_top_layers"));
+            else if (key == "support_interface_pattern")
+                msg_text += _L(
+                    "  \342\200\242 Interface pattern \342\206\222 Rectilinear Interlaced\n");
+            else if (key == "support_interface_spacing")
+                msg_text += wxString::Format(
+                    _L("  \342\200\242 Interface spacing: %.2f \342\206\222 0 mm\n"),
+                    current_config.opt_float("support_interface_spacing"));
+        }
+    }
+
+    msg_text += "\n" + _L(
+        "Change these settings automatically?\n"
+        "Yes - Change these settings automatically\n"
+        "No  - Do not change these settings for me");
+
+    return msg_text;
+}
+} // anonymous namespace
+
 void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
 {
     if (wxGetApp().plater() == nullptr) {
@@ -1784,7 +1845,6 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
         } else {
             set_print_bool("dithering_local_z_whole_objects", false);
             set_print_bool("dithering_local_z_infill", false);
-            set_project_bool("dithering_local_z_direct_multicolor", false);
         }
 
         if (dependent_config_changed)
@@ -1898,38 +1958,6 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
         }
     }
 
-    // BBS: Add warning notification for Snapmaker U1 + Print by Object
-    if (opt_key == "print_sequence") {
-        PrintSequence print_seq = m_config->opt_enum<PrintSequence>("print_sequence");
-
-        if (print_seq == PrintSequence::ByObject) {
-            // Get current printer model
-            auto printer_model_opt = wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionString>("printer_model");
-
-            if (printer_model_opt && !printer_model_opt->value.empty()) {
-                std::string printer_model = printer_model_opt->value;
-
-                // Check if this is Snapmaker U1 printer
-                bool is_snapmaker_u1 = boost::icontains(printer_model, "Snapmaker") &&
-                                       boost::icontains(printer_model, "U1");
-
-                if (is_snapmaker_u1) {
-                    // Show red warning notification
-                    if (wxGetApp().plater() && wxGetApp().plater()->get_notification_manager()) {
-                        wxString warning_text = _L("Printing by object with caution. This function may cause the print head to collide with printed parts during switching.");
-                        wxGetApp().plater()->get_notification_manager()->push_plater_error_notification(warning_text.ToStdString());
-                    }
-                }
-            }
-        } else {
-            // Clear warning when switching away from ByObject
-            if (wxGetApp().plater() && wxGetApp().plater()->get_notification_manager()) {
-                wxString warning_text = _L("Printing by object with caution. This function may cause the print head to collide with printed parts during switching.");
-                wxGetApp().plater()->get_notification_manager()->close_plater_error_notification(warning_text.ToStdString());
-            }
-        }
-    }
-
     // BBS set support style to default when support type changes
     // Orca: do this only in simple mode
     if (opt_key == "support_type" && m_mode == comSimple) {
@@ -1938,26 +1966,143 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
         m_config_manipulation.apply(m_config, &new_conf);
     }
 
-    // BBS popup a message to ask the user to set optimum parameters for support interface if support materials are used
-    if (opt_key == "support_interface_filament") {
-        int interface_filament_id = m_config->opt_int("support_interface_filament") - 1; // the displayed id is based from 1, while internal id is based from 0
-        if (is_support_filament(interface_filament_id) && !(m_config->opt_float("support_top_z_distance") == 0 && m_config->opt_float("support_interface_spacing") == 0 &&
-                                                            m_config->opt_enum<SupportMaterialInterfacePattern>("support_interface_pattern") == SupportMaterialInterfacePattern::smipRectilinearInterlaced)) {
-            wxString msg_text = _L("When using support material for the support interface, we recommend the following settings:\n"
-                                   "0 top Z distance, 0 interface spacing, interlaced rectilinear pattern and disable independent support layer height");
-            msg_text += "\n\n" + _L("Change these settings automatically?\n"
-                                    "Yes - Change these settings automatically\n"
-                                    "No  - Do not change these settings for me");
-            MessageDialog      dialog(wxGetApp().plater(), msg_text, "Suggestion", wxICON_WARNING | wxYES | wxNO);
+    // BBS: warn when non-soluble support material is used as support base
+    if (opt_key == "support_filament") {
+        int support_filament_id =
+            m_config->opt_int("support_filament") - 1;
+        if (check_pla_petg_support_pair(support_filament_id)) {
+            wxString msg_text = _L(
+                "Non-soluble support materials are not recommended for "
+                "support base.\nAre you sure to use them for support "
+                "base?");
+            MessageDialog dialog(wxGetApp().plater(), msg_text, "",
+                                 wxICON_WARNING | wxYES | wxNO);
             DynamicPrintConfig new_conf = *m_config;
-            if (dialog.ShowModal() == wxID_YES) {
-                new_conf.set_key_value("support_top_z_distance", new ConfigOptionFloat(0));
-                new_conf.set_key_value("support_interface_spacing", new ConfigOptionFloat(0));
-                new_conf.set_key_value("support_interface_pattern", new ConfigOptionEnum<SupportMaterialInterfacePattern>(SupportMaterialInterfacePattern::smipRectilinearInterlaced));
-                new_conf.set_key_value("independent_support_layer_height", new ConfigOptionBool(false));
+            if (dialog.ShowModal() == wxID_NO) {
+                new_conf.set_key_value("support_filament",
+                                       new ConfigOptionInt(0));
                 m_config_manipulation.apply(m_config, &new_conf);
             }
             wxGetApp().plater()->update();
+        }
+    }
+
+    // BBS popup a message to ask the user to set optimum parameters
+    // for support interface if support materials are used
+    if (opt_key == "support_interface_filament") {
+        // The two guards only suppress the recommendation dialog; they must
+        // NOT return early. The update() at the end of on_value_change is the
+        // only path that propagates this edit to the plater (background
+        // slicing process -> re-slice prompt), so an early return here makes a
+        // changed support interface filament a silent no-op: the slice button
+        // never lights up even though the config value changed. The reload
+        // case is already handled by the m_postpone_update_ui guard at the end
+        // of on_value_change.
+        const t_config_option_keys &applying = m_config_manipulation.applying_keys();
+        const bool suppress_dialog =
+            // during config reload/rollback
+            m_postpone_update_ui ||
+            // or cascaded from programmatic apply()
+            std::find(applying.begin(), applying.end(),
+                      "support_interface_filament") != applying.end();
+
+        if (!suppress_dialog) {
+            // The config value is 1-based (0 = unset/default).
+            int interface_filament_id =
+                m_config->opt_int("support_interface_filament") - 1;
+
+            // Resolve interface filament type string. Only when a specific
+            // filament is explicitly selected (id >= 0). id == -1 means
+            // "unset" — is_support_filament(-1) returns false via bounds
+            // check, so no dialog is triggered.
+            std::string interface_filament_type;
+            if (interface_filament_id >= 0) {
+                const std::vector<std::string> &filament_presets =
+                    wxGetApp().preset_bundle->filament_presets;
+                if (interface_filament_id <
+                    static_cast<int>(filament_presets.size())) {
+                    const Preset *preset_ptr =
+                        wxGetApp().preset_bundle->filaments.find_preset(
+                            filament_presets[interface_filament_id]);
+                    if (preset_ptr != nullptr) {
+                        const ConfigOptionStrings *ft_opt =
+                            preset_ptr->config.option<ConfigOptionStrings>(
+                                "filament_type");
+                        if (ft_opt != nullptr && !ft_opt->values.empty())
+                            interface_filament_type = ft_opt->values[0];
+                    }
+                }
+            }
+
+            // --- Detection ---
+            bool is_support_material =
+                is_support_filament(interface_filament_id);
+            bool is_pla_petg_pair =
+                !is_support_material &&
+                check_pla_petg_support_pair(interface_filament_id);
+
+            // --- Build recommended params ---
+            DynamicPrintConfig recommended_conf;
+
+            if (is_support_material) {
+                // Original 4-parameter recommendation for support material.
+                // The original already-optimal check is handled by
+                // filtered_conf below — if all params match, no dialog.
+                recommended_conf.set_key_value("support_top_z_distance",
+                    new ConfigOptionFloat(0));
+                recommended_conf.set_key_value("support_interface_spacing",
+                    new ConfigOptionFloat(0));
+                recommended_conf.set_key_value("support_interface_pattern",
+                    new ConfigOptionEnum<SupportMaterialInterfacePattern>(
+                        smipRectilinearInterlaced));
+                recommended_conf.set_key_value(
+                    "independent_support_layer_height",
+                    new ConfigOptionBool(false));
+            } else if (is_pla_petg_pair) {
+                // PLA↔PETG: 5 parameters per process engineer confirmation.
+                recommended_conf.set_key_value("support_top_z_distance",
+                    new ConfigOptionFloat(0));
+                recommended_conf.set_key_value("support_base_pattern",
+                    new ConfigOptionEnum<SupportMaterialPattern>(
+                        smpDefault));
+                recommended_conf.set_key_value("support_interface_top_layers",
+                    new ConfigOptionInt(3));
+                recommended_conf.set_key_value("support_interface_pattern",
+                    new ConfigOptionEnum<SupportMaterialInterfacePattern>(
+                        smipRectilinearInterlaced));
+                recommended_conf.set_key_value("support_interface_spacing",
+                    new ConfigOptionFloat(0));
+            }
+
+            if (!recommended_conf.empty()) {
+                // Filter: only include params that differ from current config.
+                DynamicPrintConfig filtered_conf;
+                for (const t_config_option_key &key : recommended_conf.keys()) {
+                    const ConfigOption *current_opt = m_config->option(key);
+                    const ConfigOption *new_opt     = recommended_conf.option(key);
+                    if (current_opt != nullptr && new_opt != nullptr &&
+                        current_opt->serialize() != new_opt->serialize()) {
+                        filtered_conf.set_key_value(key, new_opt->clone());
+                    }
+                }
+
+                if (!filtered_conf.empty()) {
+                    // Build dialog message via extracted helper.
+                    wxString msg_text = build_support_recommendation_message(
+                        is_support_material,
+                        interface_filament_type,
+                        filtered_conf,
+                        *m_config);
+
+                    MessageDialog dialog(wxGetApp().plater(), msg_text,
+                                         "Suggestion",
+                                         wxICON_WARNING | wxYES | wxNO);
+                    if (dialog.ShowModal() == wxID_YES) {
+                        m_config_manipulation.apply(m_config, &filtered_conf);
+                    }
+                    wxGetApp().plater()->update();
+                }
+            }
         }
     }
 
@@ -2642,9 +2787,11 @@ void TabPrint::build()
         optgroup->append_single_option_line("top_surface_pattern", "fill-patterns#Infill of the top surface and bottom surface");
         optgroup->append_single_option_line("top_shell_layers");
         optgroup->append_single_option_line("top_shell_thickness");
+        optgroup->append_single_option_line("top_color_penetration_layers");
         optgroup->append_single_option_line("bottom_surface_pattern", "fill-patterns#Infill of the top surface and bottom surface");
         optgroup->append_single_option_line("bottom_shell_layers");
         optgroup->append_single_option_line("bottom_shell_thickness");
+        optgroup->append_single_option_line("bottom_color_penetration_layers");
         optgroup->append_single_option_line("top_bottom_infill_wall_overlap");
 
         optgroup = page->new_optgroup(L("Infill"), L"param_infill");
@@ -2672,6 +2819,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("gap_fill_target", "strength_settings_infill#apply-gap-fill");
         optgroup->append_single_option_line("filter_out_gap_fill", "strength_settings_infill#filter-out-tiny-gaps");
         optgroup->append_single_option_line("infill_wall_overlap", "strength_settings_infill#infill-wall-overlap");
+        optgroup->append_single_option_line("external_infill_margin");
 
         optgroup = page->new_optgroup(L("Advanced"), L"param_advanced");
         optgroup->append_single_option_line("align_infill_direction_to_model", "strength_settings_advanced#align-infill-direction-to-model");
@@ -2685,7 +2833,8 @@ void TabPrint::build()
         optgroup->append_single_option_line("ensure_vertical_shell_thickness", "strength_settings_advanced#ensure-vertical-shell-thickness");
 
     page = add_options_page(L("Speed"), "custom-gcode_speed"); // ORCA: icon only visible on placeholders
-        if (m_type == Preset::TYPE_PRINT)
+        // Snapmaker: flow variant
+        if (m_type == Preset::TYPE_PRINT || m_type == Preset::TYPE_MODEL)
         {
             register_flow_variant_view(
                 ConfigFlowDomain::Process,
@@ -2719,6 +2868,7 @@ void TabPrint::build()
         line.append_option(optgroup->get_option("overhang_2_4_speed"));
         line.append_option(optgroup->get_option("overhang_3_4_speed"));
         line.append_option(optgroup->get_option("overhang_4_4_speed"));
+        line.append_option(optgroup->get_option("overhang_totally_speed"));
         optgroup->append_line(line);
         optgroup->append_separator();
         line = { L("Bridge"), L("Set speed for external and internal bridges") };
@@ -2737,8 +2887,10 @@ void TabPrint::build()
         optgroup->append_single_option_line("sparse_infill_acceleration", "speed_settings_acceleration#sparse-infill");
         optgroup->append_single_option_line("internal_solid_infill_acceleration", "speed_settings_acceleration#internal-solid-infill");
         optgroup->append_single_option_line("initial_layer_acceleration", "speed_settings_acceleration#initial-layer");
+        optgroup->append_single_option_line("first_layer_travel_acceleration", "speed_settings_acceleration#first-layer-travel");
         optgroup->append_single_option_line("top_surface_acceleration", "speed_settings_acceleration#top-surface");
         optgroup->append_single_option_line("travel_acceleration", "speed_settings_acceleration#travel");
+        optgroup->append_single_option_line("travel_short_distance_acceleration", "speed_settings_acceleration#travel");
         optgroup->append_single_option_line("accel_to_decel_enable", "speed_settings_acceleration");
         optgroup->append_single_option_line("accel_to_decel_factor", "speed_settings_acceleration");
 
@@ -2749,6 +2901,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("infill_jerk", "speed_settings_jerk_xy#infill");
         optgroup->append_single_option_line("top_surface_jerk", "speed_settings_jerk_xy#top-surface");
         optgroup->append_single_option_line("initial_layer_jerk", "speed_settings_jerk_xy#initial-layer");
+        optgroup->append_single_option_line("first_layer_travel_jerk", "speed_settings_jerk_xy#first-layer-travel");
         optgroup->append_single_option_line("travel_jerk", "speed_settings_jerk_xy#travel");
         optgroup->append_single_option_line("default_junction_deviation", "speed_settings_jerk_xy#junction-deviation");
 
@@ -2800,6 +2953,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("support_interface_bottom_layers", "support_settings_advanced#interface-layers");
         optgroup->append_single_option_line("support_interface_pattern", "support_settings_advanced#interface-pattern");
         optgroup->append_single_option_line("support_interface_spacing", "support_settings_advanced#interface-spacing");
+        optgroup->append_single_option_line("support_interface_min_area", "support_settings_advanced#interface-min-area");
         optgroup->append_single_option_line("support_bottom_interface_spacing", "support_settings_advanced#interface-spacing");
         optgroup->append_single_option_line("support_expansion", "support_settings_advanced#normal-support-expansion");
         //optgroup->append_single_option_line("support_interface_loop_pattern", "support_settings_advanced");
@@ -2831,8 +2985,8 @@ void TabPrint::build()
         optgroup->append_single_option_line("prime_tower_width", "multimaterial_settings_prime_tower#width");
         optgroup->append_single_option_line("prime_volume", "multimaterial_settings_prime_tower");
         optgroup->append_single_option_line("prime_tower_brim_width", "multimaterial_settings_prime_tower#brim-width");
-        optgroup->append_single_option_line("prime_tower_brim_chamfer", "multimaterial_settings_prime_tower#brim-chamfer");
-        optgroup->append_single_option_line("prime_tower_brim_chamfer_max_width", "multimaterial_settings_prime_tower#brim-chamfer-max-width");
+        //optgroup->append_single_option_line("prime_tower_brim_chamfer", "multimaterial_settings_prime_tower#brim-chamfer");
+        //optgroup->append_single_option_line("prime_tower_brim_chamfer_max_width", "multimaterial_settings_prime_tower#brim-chamfer-max-width");
 
         optgroup->append_single_option_line("wipe_tower_bridging", "multimaterial_settings_prime_tower#maximal-bridging-distance");
         optgroup->append_single_option_line("wipe_tower_extra_spacing", "multimaterial_settings_prime_tower#wipe-tower-purge-lines-spacing");
@@ -2845,6 +2999,9 @@ void TabPrint::build()
         optgroup->append_single_option_line("wipe_tower_fillet_wall", "multimaterial_settings_prime_tower#fillet-wall");
         optgroup->append_single_option_line("wipe_tower_no_sparse_layers", "multimaterial_settings_prime_tower#no-sparse-layers");
         optgroup->append_single_option_line("wipe_tower_wall_gap", "multimaterial_settings_prime_tower#wall-gap");
+        optgroup->append_single_option_line("prime_tower_enable_framework", "multimaterial_settings_prime_tower");
+        optgroup->append_single_option_line("enable_tower_interface_features", "multimaterial_settings_prime_tower");
+        optgroup->append_single_option_line("enable_tower_interface_cooldown_during_tower", "multimaterial_settings_prime_tower");
         optgroup->append_single_option_line("single_extruder_multi_material_priming", "multimaterial_settings_prime_tower");
 
         optgroup = page->new_optgroup(L("Filament for Features"), L"param_filament_for_features");
@@ -3432,7 +3589,32 @@ void TabPrintModel::reload_config()
 void TabPrintModel::update_custom_dirty()
 {
     for (auto k : m_null_keys) m_options_list[k] = 0;
-    for (auto k : m_all_keys) m_options_list[k] &= ~osSystemValue;
+    for (auto k : m_all_keys) {
+        // Snapmaker: flow variant
+        if (m_flow_variant_view && m_flow_variant_view->is_option(k)) {
+            const auto *edited_vec = dynamic_cast<const ConfigOptionVectorBase *>(m_config->option(k, false));
+            const auto *base_vec   = dynamic_cast<const ConfigOptionVectorBase *>(m_prints.get_selected_preset().config.option(k));
+            if (edited_vec != nullptr && base_vec != nullptr && !edited_vec->empty() && !base_vec->empty()) {
+                const std::vector<std::string> edited_vals = edited_vec->vserialize();
+                const std::vector<std::string> base_vals   = base_vec->vserialize();
+                auto slot_at = [](const std::vector<std::string> &vals, size_t i) -> const std::string & {
+                    return vals[std::min(i, vals.size() - 1)]; // same out-of-range fallback as get_at()
+                };
+                for (size_t i = 0; i < m_flow_variant_view->modes.size(); ++i) {
+                    const std::string idx_key = k + "#" + std::to_string(i);
+                    if (m_options_list.find(idx_key) == m_options_list.end())
+                        m_options_list.emplace(idx_key, m_opt_status_value);
+                    if (slot_at(edited_vals, i) != slot_at(base_vals, i))
+                        m_options_list[idx_key] &= ~osSystemValue;
+                }
+                const auto current = m_options_list.find(k + "#" + std::to_string(flow_variant_view_index()));
+                if (current != m_options_list.end())
+                    m_options_list[k] = current->second;
+                continue;
+            }
+        }
+        m_options_list[k] &= ~osSystemValue;
+    }
 }
 
 //BBS: GUI refactor
@@ -3629,6 +3811,8 @@ void TabPrintPlate::on_value_change(const std::string& opt_key, const boost::any
     wxGetApp().params_panel()->notify_object_config_changed();
     if (k == "curr_bed_type")
         validate_filament_hot_bed_nozzle_relation(parent());
+    if (k == "print_sequence")
+        wxGetApp().plater()->sync_print_seq_warning_notification();
     update();
 }
 
@@ -4005,7 +4189,11 @@ void TabFilament::build()
         optgroup->append_single_option_line("temperature_vitrification");
         // filament_is_high_temperature is controlled by preset data, not user-facing
         optgroup->append_single_option_line("idle_temperature");
+        optgroup->append_single_option_line("filament_tower_interface_pre_extrusion_dist");
+        optgroup->append_single_option_line("filament_tower_interface_pre_extrusion_length");
+        optgroup->append_single_option_line("filament_tower_interface_print_temp");
         optgroup->append_single_option_line("filament_tower_ironing_area");
+        optgroup->append_single_option_line("filament_adhesiveness_category");
         Line line = { L("Recommended nozzle temperature"), L("Recommended nozzle temperature range of this filament. 0 means no set") };
         line.append_option(optgroup->get_option("nozzle_temperature_range_low"));
         line.append_option(optgroup->get_option("nozzle_temperature_range_high"));
@@ -4030,17 +4218,16 @@ void TabFilament::build()
         optgroup->append_single_option_line("pressure_advance", "pressure-advance-calib");
 
         // Orca: adaptive pressure advance and calibration model
-        // Snapmaker: hidden from UI per product requirement; config and slicing logic are kept
-        // optgroup->append_single_option_line("adaptive_pressure_advance", "adaptive-pressure-advance-calib");
-        // optgroup->append_single_option_line("adaptive_pressure_advance_overhangs", "adaptive-pressure-advance-calib");
-        // optgroup->append_single_option_line("adaptive_pressure_advance_bridges", "adaptive-pressure-advance-calib");
-        //
-        // Option option = optgroup->get_option("adaptive_pressure_advance_model");
-        // option.opt.full_width = true;
-        // option.opt.is_code = true;
-        // option.opt.height = 15;
-        // optgroup->append_single_option_line(option);
-        //
+        optgroup->append_single_option_line("adaptive_pressure_advance", "adaptive-pressure-advance-calib");
+        optgroup->append_single_option_line("adaptive_pressure_advance_overhangs", "adaptive-pressure-advance-calib");
+        optgroup->append_single_option_line("adaptive_pressure_advance_bridges", "adaptive-pressure-advance-calib");
+
+        Option option = optgroup->get_option("adaptive_pressure_advance_model");
+        option.opt.full_width = true;
+        option.opt.is_code = true;
+        option.opt.height = 15;
+        optgroup->append_single_option_line(option);
+
 
         optgroup = page->new_optgroup(L("Print chamber temperature"), L"param_chamber_temp");
         optgroup->append_single_option_line("chamber_temperature", "chamber-temperature");
@@ -4177,9 +4364,12 @@ void TabFilament::build()
         optgroup->append_single_option_line("slow_down_for_layer_cooling");
         optgroup->append_single_option_line("dont_slow_down_outer_wall");
         optgroup->append_single_option_line("slow_down_min_speed");
+        optgroup->append_single_option_line("cooling_slowdown_logic");
+        optgroup->append_single_option_line("cooling_perimeter_transition_distance");
 
         optgroup->append_single_option_line("enable_overhang_bridge_fan");
         optgroup->append_single_option_line("overhang_fan_threshold");
+        optgroup->append_single_option_line("overhang_threshold_participating_cooling");
         optgroup->append_single_option_line("overhang_fan_speed");
         optgroup->append_single_option_line("internal_bridge_fan_speed"); // ORCA: Add support for separate internal bridge fan speed control
         optgroup->append_single_option_line("support_material_interface_fan_speed");
@@ -4213,7 +4403,7 @@ void TabFilament::build()
             validate_custom_gcode_cb(this, optgroup_title, opt_key, value);
         };
         optgroup->edit_custom_gcode = edit_custom_gcode_fn;
-        Option option = optgroup->get_option("filament_start_gcode");
+        option = optgroup->get_option("filament_start_gcode");
         option.opt.full_width = true;
         option.opt.is_code = true;
         option.opt.height = gcode_field_height;// 150;
@@ -4361,6 +4551,15 @@ void TabFilament::toggle_options()
       // Orca: toggle dont slow down for external perimeters if
       bool has_slow_down_for_layer_cooling = m_config->opt_bool("slow_down_for_layer_cooling", 0);
       toggle_option("dont_slow_down_outer_wall", has_slow_down_for_layer_cooling);
+      // cooling slowdown logic and its companion option
+      toggle_option("cooling_slowdown_logic", has_slow_down_for_layer_cooling);
+      bool consistent_surface = false;
+      if (has_slow_down_for_layer_cooling) {
+          auto *opt = m_config->option<ConfigOptionEnumsGeneric>("cooling_slowdown_logic");
+          if (opt && !opt->values.empty())
+              consistent_surface = opt->values[0] == (int)cslConsistentSurface;
+      }
+      toggle_option("cooling_perimeter_transition_distance", consistent_surface);
     }
     if (m_active_page->title() == L("Filament"))
     {
@@ -4377,6 +4576,11 @@ void TabFilament::toggle_options()
             std::string printer_model = printer_model_opt->value;
             is_snapmaker_u1 = is_snapmaker_u1 || (boost::icontains(printer_model, "Snapmaker") && boost::icontains(printer_model, "U1"));
         }
+        for (auto el : { "filament_tower_interface_pre_extrusion_dist", "filament_tower_interface_pre_extrusion_length",
+            "filament_tower_interface_print_temp" }) {
+            toggle_line(el, is_snapmaker_u1);
+        }
+
         if (Line* hot_plate_line = get_line("hot_plate_temp_initial_layer")) {
             hot_plate_line->label = is_snapmaker_u1
                 ? _L("Smooth PEI Plate")
@@ -4445,13 +4649,12 @@ void TabFilament::toggle_options()
         // Orca: adaptive pressure advance and calibration model
         // If PA is not enabled, disable adaptive pressure advance and hide the model section
         // If adaptive PA is not enabled, hide the adaptive PA model section
-        // Snapmaker: hidden from UI per product requirement; toggle logic disabled along with the UI lines
-        // toggle_option("adaptive_pressure_advance", pa);
-        // toggle_option("adaptive_pressure_advance_overhangs", pa);
-        // bool has_adaptive_pa = m_config->opt_bool("adaptive_pressure_advance", 0);
-        // toggle_line("adaptive_pressure_advance_overhangs", has_adaptive_pa && pa);
-        // toggle_line("adaptive_pressure_advance_model", has_adaptive_pa && pa);
-        // toggle_line("adaptive_pressure_advance_bridges", has_adaptive_pa && pa);
+        toggle_option("adaptive_pressure_advance", pa);
+        toggle_option("adaptive_pressure_advance_overhangs", pa);
+        bool has_adaptive_pa = m_config->opt_bool("adaptive_pressure_advance", 0);
+        toggle_line("adaptive_pressure_advance_overhangs", has_adaptive_pa && pa);
+        toggle_line("adaptive_pressure_advance_model", has_adaptive_pa && pa);
+        toggle_line("adaptive_pressure_advance_bridges", has_adaptive_pa && pa);
 
         bool is_pellet_printer = cfg.opt_bool("pellet_modded_printer");
         toggle_line("pellet_flow_coefficient", is_pellet_printer);
@@ -7595,7 +7798,8 @@ ConfigManipulation Tab::get_config_manipulation()
         return on_value_change(opt_key, value);
     };
 
-    return ConfigManipulation(load_config, cb_toggle_field, cb_toggle_line, cb_value_change, nullptr, this);
+    ConfigManipulation config_manipulation(load_config, cb_toggle_field, cb_toggle_line, cb_value_change, nullptr, this);
+    return config_manipulation;
 }
 
 
